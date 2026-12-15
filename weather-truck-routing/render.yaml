@@ -1,0 +1,27 @@
+# Render Blueprint for the Django API. Deploy with "New > Blueprint" on
+# render.com pointed at this repo, or deploy the backend/ folder manually
+# as a Web Service with the same build/start commands.
+services:
+  - type: web
+    name: weather-truck-routing-api
+    runtime: python
+    rootDir: backend
+    buildCommand: "pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate"
+    startCommand: "gunicorn truckroute.wsgi:application --bind 0.0.0.0:$PORT"
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ".onrender.com"
+      - key: CORS_ALLOWED_ORIGINS
+        value: "https://your-frontend.vercel.app"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: weather-truck-routing-db
+          property: connectionString
+
+databases:
+  - name: weather-truck-routing-db
+    plan: free
