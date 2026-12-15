@@ -1,125 +1,53 @@
-import { useState } from "react";
-import RouteForm from "./components/RouteForm";
-import RouteCard from "./components/RouteCard";
-import MapView from "./components/MapView";
-import CheckpointTable from "./components/CheckpointTable";
-import { planRoute, extractErrorMessage } from "./api";
-import "./styles/app.css";
+import { useEffect, useState } from 'react'
+import axios from 'axios'
+import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet'
+import { Activity, ArrowDownUp, ArrowRight, CloudRain, Clock3, Compass, Gauge, MapPin, Navigation, Route as RouteIcon, Search, ShieldCheck, SlidersHorizontal, Truck, Wind } from 'lucide-react'
 
-export default function App() {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [plan, setPlan] = useState(null);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+const API = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api'
+const colors = {low:'#319a76',moderate:'#d5a536',high:'#ef8e42',severe:'#df5c4d',no_travel:'#a83d4b'}
+const riskText = {low:'Low',moderate:'Moderate',high:'High',severe:'Severe',no_travel:'No travel'}
+const fmtTime = value => new Date(value).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})
+const fmtDay = value => new Date(value).toLocaleDateString([], {weekday:'short',month:'short',day:'numeric'})
 
-  async function handleSubmit(formValues) {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await planRoute(formValues);
-      setPlan(data);
-      setSelectedIndex(data.recommended_route_index);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-      setPlan(null);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="app-header__title">
-          <span className="app-header__icon">🚚</span>
-          <div>
-            <h1>RoadAhead</h1>
-            <p>Weather-aware route planning for over-the-road freight</p>
-          </div>
-        </div>
-      </header>
-
-      <main className="app-main">
-        <aside className="sidebar">
-          <RouteForm onSubmit={handleSubmit} loading={loading} />
-
-          {error && <div className="alert alert--error">{error}</div>}
-
-          {plan && (
-            <div className="trip-meta">
-              <div>
-                <span className="trip-meta__label">From</span>
-                {plan.origin.name}
-              </div>
-              <div>
-                <span className="trip-meta__label">To</span>
-                {plan.destination.name}
-              </div>
-              <div>
-                <span className="trip-meta__label">Departs</span>
-                {new Date(plan.departure_time).toLocaleString()}
-              </div>
-              <div>
-                <span className="trip-meta__label">Load</span>
-                {Number(plan.load_weight_lb).toLocaleString()} lb
-              </div>
-            </div>
-          )}
-
-          {plan && (
-            <div className="route-cards">
-              {plan.routes.map((route, idx) => (
-                <RouteCard
-                  key={idx}
-                  route={route}
-                  index={idx}
-                  isRecommended={idx === plan.recommended_route_index}
-                  isSelected={idx === selectedIndex}
-                  onSelect={setSelectedIndex}
-                />
-              ))}
-            </div>
-          )}
-
-          {plan && (
-            <div className="recommendation-box">
-              <h3>Why Route {plan.recommended_route_index + 1} is recommended</h3>
-              <ul>
-                {plan.recommendation_reasoning.map((reason, i) => (
-                  <li key={i}>{reason}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </aside>
-
-        <section className="main-panel">
-          {!plan && !loading && (
-            <div className="empty-state">
-              <p>Enter a trip on the left to see route options, weather risk, and a live corridor heatmap.</p>
-            </div>
-          )}
-
-          {loading && (
-            <div className="empty-state">
-              <div className="spinner" />
-              <p>Fetching routes, forecasting the corridor, and scoring weather risk...</p>
-            </div>
-          )}
-
-          {plan && !loading && (
-            <>
-              <MapView
-                routes={plan.routes}
-                recommendedIndex={plan.recommended_route_index}
-                selectedIndex={selectedIndex}
-                heatmap={plan.heatmap}
-              />
-              <CheckpointTable route={plan.routes[selectedIndex]} />
-            </>
-          )}
-        </section>
-      </main>
-    </div>
-  );
+function FitBounds({routes, selected}) {
+  const map = useMap()
+  useEffect(() => { const route=routes?.[selected]; if(route?.coordinates?.length) map.fitBounds(route.coordinates.map(([lon,lat])=>[lat,lon]),{padding:[36,36]}) }, [map,routes,selected])
+  return null
 }
+function WeatherLayer({points,hour}) {
+  return <>{(points||[]).map((p,i)=>{const wx=p.hours?.[hour]; if(!wx || wx.forecast_available===false)return null; return <CircleMarker key={i} center={[p.lat,p.lon]} radius={9} pathOptions={{color:colors[wx.risk_level]||'#999',fillColor:colors[wx.risk_level]||'#999',fillOpacity:.72,weight:1}}><Popup><b>{riskText[wx.risk_level]||wx.risk_label}</b><br/>Wind {Math.round(wx.wind_mph||0)} mph · Rain {(wx.rain_in_hr||0).toFixed(2)} in/hr<br/>Snow {(wx.snow_in_hr||0).toFixed(2)} in/hr</Popup></CircleMarker>})}</>
+}
+function MapPanel({data,selected,hour,setSelectedHour}) {
+  const route=data?.routes?.[selected]; const heat=data?.heatmap?.points||[]; const time=heat[0]?.hours?.[hour]?.time
+  return <section className="map-card"><div className="map-top"><div><div className="eyebrow">ROUTE OVERVIEW</div><h2>{route?.name||'Your trip map'}</h2></div><div className="map-weather"><span className="live-dot"/> WEATHER OVERLAY <b>{time?fmtDay(time)+' · '+fmtTime(time):'48 hour forecast'}</b></div></div>
+   <div className="map-wrap"><MapContainer center={[39.5,-98.35]} zoom={4} scrollWheelZoom className="map"><TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><FitBounds routes={data?.routes} selected={selected}/>{(data?.routes||[]).map((r,i)=><Polyline key={r.id} positions={r.coordinates.map(([lon,lat])=>[lat,lon])} pathOptions={{color:i===selected?'#167b68':'#85949a',weight:i===selected?5:3,opacity:i===selected?0.9:0.5,dashArray:i===selected?undefined:'8 9'}}/>)}{route?.checkpoints?.map(p=><CircleMarker key={p.seq} center={[p.lat,p.lon]} radius={5} pathOptions={{color:'#fff',weight:2,fillColor:colors[p.risk_level],fillOpacity:1}}><Popup>{p.risk_label} risk · {Math.round(p.distance_miles)} mi<br/>ETA {fmtTime(p.eta)}<br/>Wind {Math.round(p.wind_mph)} mph · Rain {p.rain_in_hr.toFixed(2)} in/hr</Popup></CircleMarker>)}<WeatherLayer points={heat} hour={hour}/></MapContainer>
+   <div className="map-legend"><span><i style={{background:colors.low}}/>Low</span><span><i style={{background:colors.moderate}}/>Moderate</span><span><i style={{background:colors.high}}/>High</span><span><i style={{background:colors.severe}}/>Severe</span><span><i style={{background:colors.no_travel}}/>No travel</span></div></div>
+   <div className="forecast"><div className="forecast-head"><div><CloudRain size={17}/><b>Weather along corridor</b><span> · Hour {hour} of 48</span></div><strong>{time?fmtDay(time)+' at '+fmtTime(time):'Forecast timeline'}</strong></div><input aria-label="Forecast hour" type="range" min="0" max="48" value={hour} onChange={e=>setSelectedHour(+e.target.value)} style={{'--progress':`${hour/48*100}%`}}/><div className="range-labels"><span>Departure</span><span>+24 hours</span><span>+48 hours</span></div></div>
+  </section>
+}
+
+function App(){
+ const [origin,setOrigin]=useState('Chicago, IL'); const [destination,setDestination]=useState('Indianapolis, IN'); const [weight,setWeight]=useState('38000');
+ const [departure,setDeparture]=useState(()=>{const d=new Date(Date.now()+3600000); d.setMinutes(0,0,0); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)})
+ const [spacing,setSpacing]=useState(25); const [data,setData]=useState(null); const [selected,setSelected]=useState(0); const [hour,setHour]=useState(0); const [busy,setBusy]=useState(false); const [error,setError]=useState('')
+ const route=data?.routes?.[selected]; const recommended=data?.routes?.[data.recommended_route_index]
+ async function submit(e){e.preventDefault();setError('');setBusy(true);try{const response=await axios.post(`${API}/plan-route/`,{origin,destination,departure_time:new Date(departure).toISOString(),load_weight_lb:Number(weight),checkpoint_spacing_miles:spacing});setData(response.data);setSelected(response.data.recommended_route_index);setHour(0)}catch(err){setError(err.response?.data?.error||'Could not plan this route. Check your connection and try again.')}finally{setBusy(false)}}
+ function swap(){setOrigin(destination);setDestination(origin)}
+ return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-icon"><RouteIcon size={21}/></div><span>roadwise</span><small>FLEET SAFETY</small></div><div className="nav-caption">WORKSPACE</div><div className="nav-item active"><Compass size={17}/>Route planner</div><div className="nav-item muted"><Activity size={17}/>Weather monitor<span className="soon">SOON</span></div><div className="side-bottom"><div className="trust-icon"><ShieldCheck size={17}/></div><b>Plan every mile<br/>with confidence.</b><p>Weather intelligence built for the road ahead.</p><div className="side-version">ROUTE PLANNER · BETA</div></div></aside>
+ <main className="main"><header className="topbar"><div className="crumb">Fleet tools <span>/</span> <b>Route planner</b></div><div className="top-right"><span className="api-status"><i/>LIVE DATA</span><div className="avatar">JD</div></div></header>
+ <div className="content"><div className="page-heading"><div><div className="eyebrow">SAFER JOURNEYS START HERE</div><h1>Weather-aware routing</h1><p>Compare route conditions and find the safest way to your destination.</p></div><div className="updated"><div className="updated-icon"><Wind size={17}/></div><span><b>Forecast powered by Open-Meteo</b><small>Free forecast data · refreshed on each plan</small></span></div></div>
+ <div className="workspace"><section className="form-card"><div className="card-heading"><div className="heading-icon"><Navigation size={17}/></div><div><h2>Plan your trip</h2><p>Enter your trip details to compare routes.</p></div></div><form onSubmit={submit}>
+  <label className="field-label">ORIGIN & DESTINATION</label><div className="place-fields"><div className="place-markers"><i/><span/><i className="end-dot"/></div><div className="place-inputs"><div className="input-wrap"><MapPin size={16}/><input value={origin} required onChange={e=>setOrigin(e.target.value)} aria-label="Origin" placeholder="Starting location"/></div><button className="swap" onClick={swap} type="button" aria-label="Swap locations"><ArrowDownUp size={15}/></button><div className="input-wrap"><MapPin size={16}/><input value={destination} required onChange={e=>setDestination(e.target.value)} aria-label="Destination" placeholder="Destination"/></div></div></div>
+  <div className="form-row"><label className="field-label">DEPARTURE TIME<input className="standard-input" type="datetime-local" value={departure} onChange={e=>setDeparture(e.target.value)} required/></label><label className="field-label">LOAD WEIGHT (LB)<div className="weight-wrap"><Truck size={16}/><input className="standard-input" type="number" min="0" max="100000" value={weight} onChange={e=>setWeight(e.target.value)} required/></div></label></div>
+  <label className="field-label spacing-label"><span>CHECKPOINT SPACING</span><span className="spacing-options">{[10,25,50].map(n=><button type="button" key={n} className={spacing===n?'chosen':''} onClick={()=>setSpacing(n)}>{n} mi</button>)}</span></label>
+  <button className="submit" type="submit" disabled={busy}>{busy?<><span className="spinner"/>Analyzing routes & weather…</>:<><Search size={17}/>Find safest routes<ArrowRight size={16}/></>}</button>
+  {error&&<div className="error"><b>Couldn’t plan route</b><br/>{error}</div>}
+ </form><div className="safety-note"><ShieldCheck size={17}/><span><b>Safety-first scoring</b><small>Wind risk adjusts based on your load weight.</small></span></div></section>
+ <div className="right-stack">{data&&<div className="recommendation"><div className="rec-icon"><ShieldCheck size={18}/></div><div><div className="eyebrow">RECOMMENDED ROUTE</div><b>{recommended?.name} <span>· {recommended?.duration_minutes} min</span></b><p>{recommended?.summary}</p></div><button onClick={()=>setSelected(recommended.id)}>View route <ArrowRight size={14}/></button></div>}
+ <MapPanel data={data} selected={selected} hour={hour} setSelectedHour={setHour}/></div></div>
+ {data&&<><section className="routes-section"><div className="section-title"><div><div className="eyebrow">YOUR OPTIONS</div><h2>Compare routes <span>{data.routes.length} ROUTES</span></h2></div><div className="section-sub">Sorted by weather safety, then travel time</div></div><div className="route-grid">{data.routes.map(r=><button className={`route-card ${selected===r.id?'selected':''}`} key={r.id} onClick={()=>setSelected(r.id)}><div className="route-card-head"><div><span className="route-number">0{r.id+1}</span><b>{r.name}</b></div>{r.id===data.recommended_route_index&&<span className="best">BEST MATCH</span>}</div><div className="route-stats"><div><small>DISTANCE</small><b>{Math.round(r.distance_miles)} <em>mi</em></b></div><div><small>DRIVE TIME</small><b>{Math.floor(r.duration_minutes/60)}h {r.duration_minutes%60}m</b></div><div><small>AVG. RISK</small><b><i className="risk-dot" style={{background:colors[r.checkpoints.reduce((a,c)=>c.risk_rank>a.risk_rank?c:a,r.checkpoints[0])?.risk_level]}}/>{r.checkpoints.reduce((a,c)=>c.risk_rank>a.risk_rank?c:a,r.checkpoints[0])?.risk_label}</b></div></div><div className="risk-summary">{r.no_travel_miles>0&&<span className="risk-pill" style={{'--risk':colors.no_travel}}>{Math.round(r.no_travel_miles)} mi no travel</span>}{r.severe_miles>0&&<span className="risk-pill" style={{'--risk':colors.severe}}>{Math.round(r.severe_miles)} mi severe</span>}{r.high_miles>0&&<span className="risk-pill" style={{'--risk':colors.high}}>{Math.round(r.high_miles)} mi high</span>}{!r.no_travel_miles&&!r.severe_miles&&!r.high_miles&&<span className="safe-label">✓ No severe or high-risk miles</span>}</div></button>)}</div></section>
+ <section className="checkpoints-section"><div className="section-title"><div><div className="eyebrow">ROUTE DETAIL</div><h2>Weather checkpoints <span>{route?.checkpoints?.length||0} STOPS</span></h2></div><div className="section-sub">Conditions at estimated arrival time · {spacing} mile intervals</div></div><div className="table-wrap"><table><thead><tr><th>CHECKPOINT</th><th>EST. ARRIVAL</th><th>WIND</th><th>RAIN</th><th>SNOW</th><th>RISK LEVEL</th></tr></thead><tbody>{route?.checkpoints?.map(cp=><tr key={cp.seq}><td><span className="checkpoint-pin"><MapPin size={14}/></span><b>Checkpoint {String(cp.seq).padStart(2,'0')}</b><small>{Math.round(cp.distance_miles)} miles from start</small></td><td>{fmtDay(cp.eta)}<small>{fmtTime(cp.eta)}</small></td><td><Wind size={14}/>{Math.round(cp.wind_mph)} mph</td><td><CloudRain size={14}/>{cp.rain_in_hr.toFixed(2)} in/hr</td><td>{cp.snow_in_hr.toFixed(2)} in/hr</td><td><span className="risk-pill" style={{'--risk':colors[cp.risk_level]}}><i/> {cp.risk_label}</span></td></tr>)}</tbody></table></div></section></>}
+ {!data&&!busy&&<div className="empty-state"><div className="empty-icon"><SlidersHorizontal size={22}/></div><b>Your route outlook will appear here</b><span>Enter your trip details and we’ll compare available routes against the forecast.</span></div>}
+ <footer><span>ROADWISE ROUTE PLANNER</span><span>Weather forecasts are estimates. Always follow local advisories and safe driving practices.</span></footer></div></main></div>
+}
+export default App

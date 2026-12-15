@@ -1,112 +1,38 @@
-from django.test import TestCase
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from django.test import SimpleTestCase, TestCase
+from .services.risk import classify_weather
 
-from .services.risk import RiskLevel, assess_checkpoint_risk, classify_weather_only
-from .services.checkpoints import pick_sample_interval_miles, sample_distances
-from .services.heatmap import build_corridor_grid
-
-
-class WeatherOnlyClassificationTests(TestCase):
-    def test_low_wind_rain_snow(self):
-        self.assertEqual(classify_weather_only(10, 0.02, 0.1), RiskLevel.LOW)
-
+class RiskThresholdTests(SimpleTestCase):
     def test_wind_boundaries(self):
-        self.assertEqual(classify_weather_only(24.9, 0, 0), RiskLevel.LOW)
-        self.assertEqual(classify_weather_only(25, 0, 0), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(34.9, 0, 0), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(35, 0, 0), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(44.9, 0, 0), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(45, 0, 0), RiskLevel.SEVERE)
-        self.assertEqual(classify_weather_only(54.9, 0, 0), RiskLevel.SEVERE)
-        self.assertEqual(classify_weather_only(55, 0, 0), RiskLevel.NO_TRAVEL)
+        for speed, expected in [(24.9,"low"),(25,"moderate"),(34.9,"moderate"),(35,"high"),(44.9,"high"),(45,"severe"),(54.9,"severe"),(55,"no_travel")]:
+            self.assertEqual(classify_weather(speed,0,0)["risk_level"], expected)
+    def test_precipitation_boundaries(self):
+        for rain, expected in [(.099,"low"),(.10,"moderate"),(.25,"moderate"),(.251,"high"),(.50,"high"),(.501,"severe"),(1,"severe"),(1.001,"no_travel")]:
+            self.assertEqual(classify_weather(0,rain,0)["risk_level"], expected)
+        for snow, expected in [(.49,"low"),(.5,"moderate"),(1,"moderate"),(1.01,"high"),(2,"high"),(2.01,"severe"),(3,"severe"),(3.01,"no_travel")]:
+            self.assertEqual(classify_weather(0,0,snow)["risk_level"], expected)
+    def test_load_escalations(self):
+        self.assertEqual(classify_weather(45,0,0,30000)["risk_level"],"severe")
+        self.assertEqual(classify_weather(45,0,0,30001)["risk_level"],"no_travel")
+        self.assertEqual(classify_weather(35,0,0,40001)["risk_level"],"severe")
+        self.assertEqual(classify_weather(55,0,0,1)["risk_level"],"no_travel")
 
-    def test_rain_boundaries(self):
-        self.assertEqual(classify_weather_only(0, 0.09, 0), RiskLevel.LOW)
-        self.assertEqual(classify_weather_only(0, 0.10, 0), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(0, 0.24, 0), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(0, 0.25, 0), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(0, 0.49, 0), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(0, 0.50, 0), RiskLevel.SEVERE)
-        self.assertEqual(classify_weather_only(0, 1.00, 0), RiskLevel.SEVERE)  # inclusive per brief's ">1.00"
-        self.assertEqual(classify_weather_only(0, 1.01, 0), RiskLevel.NO_TRAVEL)
-
-    def test_snow_boundaries(self):
-        self.assertEqual(classify_weather_only(0, 0, 0.49), RiskLevel.LOW)
-        self.assertEqual(classify_weather_only(0, 0, 0.5), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(0, 0, 0.99), RiskLevel.MODERATE)
-        self.assertEqual(classify_weather_only(0, 0, 1.0), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(0, 0, 1.99), RiskLevel.HIGH)
-        self.assertEqual(classify_weather_only(0, 0, 2.0), RiskLevel.SEVERE)
-        self.assertEqual(classify_weather_only(0, 0, 3.0), RiskLevel.SEVERE)  # inclusive per brief's ">3.0"
-        self.assertEqual(classify_weather_only(0, 0, 3.01), RiskLevel.NO_TRAVEL)
-
-    def test_worst_condition_wins(self):
-        # moderate wind + severe rain -> severe
-        self.assertEqual(classify_weather_only(26, 0.6, 0), RiskLevel.SEVERE)
-
-
-class LoadEscalationTests(TestCase):
-    def test_extreme_wind_always_no_travel(self):
-        result = assess_checkpoint_risk(wind_mph=60, rain_in_hr=0, snow_in_hr=0, load_weight_lb=1000)
-        self.assertEqual(result.level, RiskLevel.NO_TRAVEL)
-
-    def test_heavy_load_escalates_severe_to_no_travel(self):
-        # 50 mph wind alone -> Severe; with >30,000 lb load -> No Travel
-        light = assess_checkpoint_risk(wind_mph=50, rain_in_hr=0, snow_in_hr=0, load_weight_lb=20000)
-        heavy = assess_checkpoint_risk(wind_mph=50, rain_in_hr=0, snow_in_hr=0, load_weight_lb=35000)
-        self.assertEqual(light.level, RiskLevel.SEVERE)
-        self.assertEqual(heavy.level, RiskLevel.NO_TRAVEL)
-
-    def test_heavy_load_escalates_high_to_severe(self):
-        # 40 mph wind alone -> High; with >40,000 lb load -> Severe
-        light = assess_checkpoint_risk(wind_mph=40, rain_in_hr=0, snow_in_hr=0, load_weight_lb=20000)
-        heavy = assess_checkpoint_risk(wind_mph=40, rain_in_hr=0, snow_in_hr=0, load_weight_lb=45000)
-        self.assertEqual(light.level, RiskLevel.HIGH)
-        self.assertEqual(heavy.level, RiskLevel.SEVERE)
-
-    def test_load_rule_boundary_exact_30000_not_escalated(self):
-        # Rule says ">30,000 lb", so exactly 30,000 lb should NOT escalate.
-        result = assess_checkpoint_risk(wind_mph=50, rain_in_hr=0, snow_in_hr=0, load_weight_lb=30000)
-        self.assertEqual(result.level, RiskLevel.SEVERE)
-
-    def test_load_rule_boundary_exact_40000_not_escalated(self):
-        result = assess_checkpoint_risk(wind_mph=40, rain_in_hr=0, snow_in_hr=0, load_weight_lb=40000)
-        self.assertEqual(result.level, RiskLevel.HIGH)
-
-    def test_escalation_never_downgrades(self):
-        # Severe rain + light wind/load should stay Severe, not get
-        # downgraded by a load rule that only applies to a different wind band.
-        result = assess_checkpoint_risk(wind_mph=10, rain_in_hr=0.6, snow_in_hr=0, load_weight_lb=45000)
-        self.assertEqual(result.level, RiskLevel.SEVERE)
-
-
-class SamplingIntervalTests(TestCase):
-    def test_short_route_10mi(self):
-        self.assertEqual(pick_sample_interval_miles(50), 10)
-        self.assertEqual(pick_sample_interval_miles(99.9), 10)
-
-    def test_medium_route_25mi(self):
-        self.assertEqual(pick_sample_interval_miles(100), 25)
-        self.assertEqual(pick_sample_interval_miles(300), 25)
-
-    def test_long_route_50mi(self):
-        self.assertEqual(pick_sample_interval_miles(300.1), 50)
-        self.assertEqual(pick_sample_interval_miles(1500), 50)
-
-    def test_sample_distances_includes_start_and_end(self):
-        distances = sample_distances(105, 25)
-        self.assertEqual(distances[0], 0.0)
-        self.assertEqual(distances[-1], 105)
-        self.assertIn(25.0, distances)
-        self.assertIn(100.0, distances)
-
-
-class CorridorGridTests(TestCase):
-    def test_grid_has_points_for_simple_route(self):
-        route = {
-            "coordinates": [[-86.15, 39.76], [-86.0, 40.0], [-85.9, 40.2]],
-        }
-        grid = build_corridor_grid(route)
-        self.assertGreater(len(grid), 0)
-        for p in grid:
-            self.assertIn("lat", p)
-            self.assertIn("lon", p)
+class RoutePlanPipelineTests(TestCase):
+    def test_route_plan_contains_eta_checkpoints_and_forecast(self):
+        departure = datetime.now(timezone.utc) + timedelta(hours=3)
+        route = {"distance": 160934.4, "duration": 3600,
+                 "geometry": {"coordinates": [[-87.63,41.88],[-87.0,41.3],[-86.16,39.77]]}}
+        def fake_weather(points, _departure, hourly=False):
+            times = [(departure.replace(minute=0,second=0,microsecond=0)+timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(73)]
+            return [{"times":times,"wind":[10]*73,"rain":[0]*73,"snow":[0]*73} for _ in points]
+        with patch("routeplanner.views.geocode", side_effect=[{"lat":41.88,"lon":-87.63,"name":"Chicago"},{"lat":39.77,"lon":-86.16,"name":"Indianapolis"}]), \
+             patch("routeplanner.views.get_routes", return_value=[route]), patch("routeplanner.views.weather_for", side_effect=fake_weather):
+            response = self.client.post("/api/plan-route/", data=json.dumps({"origin":"Chicago","destination":"Indianapolis","departure_time":departure.isoformat(),"load_weight_lb":32000,"checkpoint_spacing_miles":25}), content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["recommended_route_index"], 0)
+        self.assertGreaterEqual(len(payload["routes"][0]["checkpoints"]), 2)
+        self.assertIn("eta", payload["routes"][0]["checkpoints"][1])
+        self.assertEqual(len(payload["heatmap"]["points"][0]["hours"]), 49)

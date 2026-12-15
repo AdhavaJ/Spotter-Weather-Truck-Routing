@@ -1,7 +1,4 @@
-from django.contrib import admin
-from django.urls import path, include
+from django.urls import path
+from routeplanner.views import health, plan_route
 
-urlpatterns = [
-    path("admin/", admin.site.urls),
-    path("api/", include("routeplanner.urls")),
-]
+urlpatterns = [path("api/health/", health), path("api/plan-route/", plan_route)]
